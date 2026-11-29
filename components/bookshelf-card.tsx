@@ -2,6 +2,7 @@
 
 import { useRef, useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
+import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 
 export interface BookEntry {
   title: string;
@@ -75,10 +76,10 @@ function catStyle(cat: string) {
   };
 }
 
-const typeBadge: Record<string, string> = {
-  book: 'text-amber-400/60 border-amber-500/15 bg-amber-500/5',
-  paper: 'text-cyan-400/60 border-cyan-500/15 bg-cyan-500/5',
-  article: 'text-purple-400/60 border-purple-500/15 bg-purple-500/5',
+const typeIcon: Record<string, string> = {
+  book: 'menu_book',
+  paper: 'article',
+  article: 'article',
 };
 
 export function BookshelfCard({ entry }: { entry: BookEntry }) {
@@ -130,6 +131,22 @@ export function BookshelfCard({ entry }: { entry: BookEntry }) {
 
       {/* Cover area */}
       <div className="aspect-[3/4] relative overflow-hidden bg-zinc-950">
+        {/* Type icon (top-left) */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              className="absolute top-2 left-2 z-[3] inline-flex items-center justify-center w-6 h-6 text-white/90 drop-shadow transition-colors duration-200"
+              aria-label={entry.type}
+              role="img"
+              onClick={(e) => e.preventDefault()}
+            >
+              <span className="material-symbols-outlined text-[14px] leading-none" aria-hidden="true">
+                {typeIcon[entry.type] || typeIcon.book}
+              </span>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="right">{entry.type}</TooltipContent>
+        </Tooltip>
         {!showPlaceholder ? (
           <>
             <img
@@ -150,6 +167,7 @@ export function BookshelfCard({ entry }: { entry: BookEntry }) {
             />
           </div>
         )}
+
 
         {entry.status && (
           <div className={cn(
@@ -193,15 +211,15 @@ export function BookshelfCard({ entry }: { entry: BookEntry }) {
           <p className="text-xs text-white/55 leading-relaxed line-clamp-2 mt-0.5">{entry.description}</p>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5 mt-auto pt-2">
-          <span className={cn('px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider border', typeBadge[entry.type] || typeBadge.book)}>
-            {entry.type}
-          </span>
-          <span className={cn('px-2 py-0.5 rounded text-xs font-mono tracking-wider border', cc.badge)}>
-            {entry.category}
-          </span>
-        </div>
 
+
+      </div>
+
+      {/* Card footer: remaining tags as text in context colour, same line */}
+      <div className="relative z-[1] mt-auto border-t border-white/[0.04] px-3.5 py-2 flex flex-nowrap items-center justify-between gap-2 max-h-9 overflow-hidden whitespace-nowrap">
+        <span className={cn('text-[10px] font-mono tracking-wider lowercase font-bold', cc.text)}>
+          [{entry.category}]
+        </span>
       </div>
     </a>
   );

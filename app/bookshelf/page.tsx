@@ -27,18 +27,11 @@ function catPill(cat: string) {
   return base + ' shadow-[inset_0_0_0_1px_currentColor]';
 }
 
-const typeStyles: Record<string, string> = {
-  book: 'text-amber-400/60 bg-amber-500/8 border-amber-500/15',
-  paper: 'text-cyan-400/60 bg-cyan-500/8 border-cyan-500/15',
-  article: 'text-purple-400/60 bg-purple-500/8 border-purple-500/15',
-};
-
 function BookshelfTable({ entries }: { entries: BookEntry[] }) {
   return (
     <Table>
       <TableHeader>
         <TableRow className="border-white/[0.04]">
-          <TableHead className="font-mono text-xs uppercase tracking-widest text-white/55 w-[60px]">type</TableHead>
           <TableHead className="font-mono text-xs uppercase tracking-widest text-white/55">title</TableHead>
           <TableHead className="font-mono text-xs uppercase tracking-widest text-white/55 hidden sm:table-cell w-[140px]">author</TableHead>
           <TableHead className="font-mono text-xs uppercase tracking-widest text-white/55 hidden md:table-cell w-[130px]">category</TableHead>
@@ -48,11 +41,6 @@ function BookshelfTable({ entries }: { entries: BookEntry[] }) {
       <TableBody>
         {entries.map((entry, i) => (
           <TableRow key={`${entry.title}-${i}`} className="border-white/[0.03] hover:bg-white/[0.01] font-mono text-[11px]">
-            <TableCell>
-              <span className={cn('px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider border', typeStyles[entry.type] || typeStyles.book)}>
-                {entry.type}
-              </span>
-            </TableCell>
             <TableCell className="text-white/80 font-bold">{entry.title}</TableCell>
             <TableCell className="text-white/55 truncate hidden sm:table-cell max-w-[140px]">{entry.author}</TableCell>
             <TableCell className="hidden md:table-cell">
