@@ -57,7 +57,7 @@ The site's own description line is "Full Stack Developer & Cybersecurity Expert 
 
 - **10 named LinkedIn testimonials** with real employers, in `components/testimonials-section.tsx` (Atlassian ×2, Nagarro, SAP Labs, CTS, Capgemini, and others).
 - **13 MDX blog posts** in `content/blog/`, dated 2024-09-05 through 2026-07-15, on distributed systems, cell-based architecture, observability, rate limiting, Rust, and Next.js performance.
-- **6 projects** in `lib/projects.ts`, each with a real repository link, including `SSHounaks/wallpapi` published on extensions.gnome.org and `SSHounaks/awsome`.
+- **7 projects** in `lib/projects.ts`, each with a real repository link, including `SSHounaks/wallpapi` published on extensions.gnome.org and `SSHounaks/awsome`.
 - **10 bookshelf entries** in `lib/bookshelf.ts` with four statuses (`READ`, `READING`, `PLANNED`, `RECOMMENDED`).
 - A **quest system** (`data/quests.json`) with active and completed quests, milestones, daily tasks, and streaks.
 - Résumé data sourced from a PDF.

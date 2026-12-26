@@ -69,6 +69,15 @@ export const projects: Project[] = [
     image: '/vn-engine.png',
     github: 'https://github.com/SSHounaks/vn-engine',
   },
+  {
+    name: 'SSHounaks/CJIS-Compliance-Playbook',
+    description:
+      'A practical learning and implementation playbook for teams and AI implementor agents working with Criminal Justice Information. Maps CJIS Security Policy v6.1 into a step-by-step learning path, implementor/reviewer/evidence checklists, reusable planning, evidence and architecture templates, a full GitHub agent scaffold with CI validation, and strict sensitive-data boundaries.',
+    technologies: ['Astro.js', 'MDX', 'TypeScript', 'Make'],
+    image: '/cjis.png',
+    github: 'https://github.com/SSHounaks/CJIS-Compliance-Playbook',
+    link: 'https://sshounaks.github.io/CJIS-Compliance-Playbook/',
+  },
 ];
 
 export function techList(technologies: string[] | string): string[] {

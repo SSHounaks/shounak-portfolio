@@ -11,6 +11,7 @@ const accentColors = [
   { border: 'border-emerald-500/15 hover:border-emerald-500/40', text: 'text-emerald-400' },
   { border: 'border-amber-500/15 hover:border-amber-500/40', text: 'text-amber-400' },
   { border: 'border-purple-500/15 hover:border-purple-500/40', text: 'text-purple-400' },
+  { border: 'border-red-500/15 hover:border-red-500/40', text: 'text-red-400' },
 ];
 
 export function ProjectCard({ project, index = 0 }: { project: Project; index?: number }) {
