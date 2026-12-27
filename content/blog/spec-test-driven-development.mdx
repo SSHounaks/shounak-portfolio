@@ -1,0 +1,242 @@
+---
+title: "Spec-Test Driven Development for the Agentic Era"
+date: 2026-12-27
+excerpt: "Coverage said 100%. A half-width katakana character proved it wrong. A two-loop TDD workflow for specs, acceptance tests, and agents that write the code."
+tags: [test, ai-agents, system-design]
+hidden: false
+---
+
+<Callout type="info" title="What this essay is">
+  A working model for Spec-Test Driven Development in the agentic era — built from six years of shipping software, a few different project management styles, and one very expensive katakana bug.
+</Callout>
+
+This blog is a bit different from my previously finished (and unfinished) ones. It is an insight into what I have experienced in my (not so long) career in tech. As a quick introduction for those who are new: I have been a developer for almost six years now, and I have worked through different project management exercises. Be it the ol' vanilla waterfall, something as standard as agile, or even the MAD-MAX style scrum teams. I have also met people and seen how different products and teams work under different workflows.
+
+Thus my work style has been a Frankenstein of what has kept me afloat. Today, with this post, I am trying to standardize it — and provide for/counter arguments to what I have been working on for this agentic era.
+
+## The era before agents
+
+Let's start from the very beginning, when there was no AI, and the weight of "Maintainable Code and Design" was solely on the architects of the system (engineers and architects). In that era, the quality of your codebase was the average of your team's overall competence at writing code. It is not bad to have a person who writes not-so-bad code but excels at something different — let's say observability, multi-threading, distributed systems, or analytics. That is completely understandable. But the point is that our tools were built to give our (human) workflow multiple checks and balances, producing consistent and verifiable software quality on every iteration.
+
+An intern or junior engineer joins our team and depends on `unit tests` to fail when they introduce a regression. That is the best case. But alas, a developer in tight deadlines forgets to write the tests, uses tooling (like SonarQube) to identify missed branches and lines of untested code, and fixes it — while the actual behavior remains unverified.
+
+```kotlin
+data class Contact(val name: String, val reading: String, val prefecture: String)
+
+fun searchByReading(contacts: List<Contact>, query: String): List<Contact> =
+    contacts
+        .filter { it.reading.contains(query) }
+        .sortedBy { it.reading }
+```
+
+and test:
+
+```kotlin
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class SearchByReadingTest {
+
+    // Basic path
+    @Test
+    fun `filters by reading query and sorts by reading`() {
+        val result = searchByReading(
+            listOf(
+                Contact("Taro Yamada", "やまだ たろう", "Tokyo"),
+                Contact("Kenji Sato", "さとう けんじ", "Osaka"),
+                Contact("Mina Tanaka", "たなか みな", "Kyoto")
+            ),
+            "た"
+        )
+
+        assertEquals(
+            listOf("さとう けんじ", "たなか みな", "やまだ たろう"),
+            result.map { it.reading }
+        )
+        assertEquals(
+            listOf("Kenji Sato", "Mina Tanaka", "Taro Yamada"),
+            result.map { it.name }
+        )
+    }
+
+    // Edge cases
+    @Test
+    fun `empty list, no match, and blank query`() {
+        val contacts = listOf(
+            Contact("Aoi", "あおい", "Hokkaido"),
+            Contact("Ren", "れん", "Nagano")
+        )
+
+        assertEquals(emptyList<Contact>(), searchByReading(emptyList(), "あ"))
+        assertEquals(emptyList<Contact>(), searchByReading(contacts, "ぞ"))
+        assertEquals(listOf("あおい", "れん"), searchByReading(contacts, "").map { it.reading })
+    }
+
+    // Behavioural
+    @Test
+    fun `excludes non-matching contacts and preserves full contact fields`() {
+        val hana = Contact("Hana", "はな", "Fukuoka")
+        val haru = Contact("Haru", "はる", "Chiba")
+        val sora = Contact("Sora", "そら", "Sapporo")
+
+        val result = searchByReading(listOf(hana, sora, haru), "は")
+
+        assertEquals(listOf(hana), result)
+        assertEquals("Fukuoka", result.first().prefecture)
+    }
+}
+```
+
+<Callout type="warn" title="The tests pass. The behavior is still murky.">
+  Most of the time, even when we write these tests, we forget to make them exhaustive and verifiable. We didn't check blank or whitespace queries, combining marks, or full-width and half-width variants. The code passes as it should, but the behavior is still undefined.
+</Callout>
+
+## The bug SonarQube couldn't see
+
+Once such an incident occurred when I was working with one of the Canadian banks, setting up their microservices and other infrastructure in Japan. One of the microservices was a Backend-for-Frontend (BFF) service responsible for extracting data from our backend MongoDB storage, applying user-based filters, and returning all the items. Quite vanilla! But there was no Test-Driven Development, and the only tests written were after the code change was made — just to ensure our SonarQube overlords were always satisfied with >85% coverage.
+
+As young developers, we missed using tests as documents, as a means to preserve patterns and behavior, and as a way to ensure and prevent future regressions. The only reason we wrote tests was to ensure that our small code changes worked as intended. On a simple level, everybody thinks of tests that way and moves on. But if someone comes to me for guidance now, I will give them the opposite lesson: how important actual tests (and, by extension, verifiability) are — more so in this agentic era, where code has little to no value in itself.
+
+Back to the story. One of the developers created that feature, shipped it, and it came to my plate to maintain and add features to that microservice, since that developer had left the team for another one. Then we had a dreadful call: one of the clients was not able to search for their data. I was called in to understand what was going wrong. I tested our service, and everything worked as expected. Nothing was "broken." Quite perplexed, I even added breakpoints and searched for their data. Heck, I got into MongoDB and replicated the same query our Spring Data MongoDB was making, and I was able to find the data! I had no idea what was going wrong.
+
+The only way forward was to pull their data from production into a lower environment and walk through the flow step by step, debugging every stage. And voila — I found out that their query was not returning the data they requested, even though the database had that name and filter exactly as intended. It took another two days to see what was actually going on. I copied the data into Notepad and realized: wait, that character (ュ) looks strange.
+
+Japanese users used `Shift_JIS` on their (legacy) keyboards, which has half-width (1-byte) and full-width (2-byte) characters that look (almost) the same when you read Japanese text and suddenly encounter them. You cannot tell them apart until you check their UTF-8 entries. I substituted the character with its half-width equivalent (ｭ), and it worked. I found the problem — and immediately realized a much bigger problem: how many characters are like this that need to be fixed, and what was our requirement? Did we need complete cross-width search, or was there a standard? The SonarQube metrics lied to me when they showed 100% on this feature.
+
+<TableCSV compact source="Fullwidth | Halfwidth | Notes
+ァ ィ ゥ ェ ォ ッ ャ ュ ョ | ｧ ｨ ｩ ｪ ｫ ｯ ｬ ｭ ｮ | Small kana
+ヮ | — | No standard halfwidth equivalent in JIS X 0201
+ー | ｰ | Prolonged sound mark
+・ | ･ | Middle dot
+「 」 | ｢ ｣ | Corner brackets
+゛ ゜ | ﾞ ﾟ | Dakuten and handakuten marks" />
+
+<Callout type="note" title="Mind the combinations">
+  Check combinations with punctuation marks too. And remember that the stored value is UTF-8: the distinction here is semantic width, not byte length.
+</Callout>
+
+I was able to change the behavior to match both widths. But this time, I added multiple behavior tests, edge tests, and individual cases for each of these characters, so that whoever comes after me does not have to waste six days of their life looking at characters that are 2 pixels smaller.
+
+I should have learned by now that writing tests before spec and code is much better. But it was much later that I read *The Clean Coder* and found the concept of Acceptance Tests written by a combination of Developers and QA, which encode the exact change we want to work towards. This idea of writing the failing test first might sound dumb, but it actually helps us write only enough code to make those tests pass. There are no surprises. It also helps our AI agent avoid slop and make minimalist changes without filling their context with skills like "minimalist" or "ponytail". The flow is simple:
+
+```text
+1. Create acceptance tests
+2. Create specifications to reach those tests
+3. Create the actual code change
+4. Finalize the tests with edge cases, behavioral tests, unit tests (functions),
+   integration tests (systems), and E2E tests (users/personas)
+5. Ensure the acceptance test passes
+```
+
+<Callout type="warn" title="Include both paths">
+  Remember to include both happy and unhappy cases in your acceptance tests. Some people call this acceptance criteria; others call it requirements. In the era of agent swarms, these are our deterrent against ambiguous behavior when tens or hundreds of agents work in parallel.
+</Callout>
+
+## The Three Laws, and what they don't promise
+
+While reading *The Clean Coder* this week, I came across the complete loop and absolutely fell in love with it:
+
+<Quote from="Robert C. Martin — The Three Laws of TDD">
+  1. You are not allowed to write any production code until you have first written a failing unit test.
+
+  2. You are not allowed to write more of a unit test than is sufficient to fail — and not compiling is failing.
+
+  3. You are not allowed to write more production code than is sufficient to pass the currently failing unit test.
+</Quote>
+
+And as I write this blog post, I have been pondering about how this helps us make precise edits in existing code that satisfy our contract, and how it reduces the dread a developer has when working on a complex system.
+
+It is our responsibility as senior engineers to make the environment friendly and blameless for juniors, and we do it through such edits. Juniors have ambition and grit, and we need to help them reach their true potential — not by giving them more work, but by guiding them to create a good workflow, copy what we use, iterate, and change based on what they feel is better, and provide a safe space for testing.
+
+## Documentation as tests
+
+TDD rules also give one UNIQUE thing that we as a community have forgotten in order to (again) please our SonarQube and other code-smell overlords: it is **documentation-as-tests**. I have been pondering absolutely removing comments from code for a while now. Developers have largely stopped using IDEs, and the only verifiable contract the code follows is the tests.
+
+I used to write extensive interface comments describing how the contract would look. Now I think pinning behavior on tests and using tests as the documentation ground is much safer. When a test fails, an AI can read the failing test, get the context, and make decisions rather than pondering over the whole flow.
+
+While I was writing the above paragraph, my agent was screaming about keeping comments like:
+
+```text
+// REVERT ON 25-DEC
+// INCIDENT-13213
+// VALID UNTIL ABC
+```
+
+<Callout type="info" title="Comments that are actually contracts">
+  Other comments worth keeping: why this order is required, why the workaround exists (with an issue link), external constraints, non-goals, upstream bug references, and thread-safety or idempotency promises that aren't trivially testable.
+</Callout>
+
+But the agent itself makes the point: these temporary comments are tied to framework behavior and will fail if the underlying framework changes. They can be identified by a failing test, rather than living as a wall of useless text with no deadline and nothing to prove.
+
+A cleaner way of explaining it:
+
+```text
+Put the behavior in the layers agents actually see at failure time.
+Test output shows @DisplayName / test names and the assertion message — not comment blocks. So:
+
+- name: halfwidth query matches fullwidth stored reading
+- assertion message: "query ｻﾄｳ should match stored サトウ — fold both sides before comparing"
+- prose block: the full why, the incident, "if this fails, look at width folding — don't widen the assertion."
+
+That last line is the best gift you can leave an agent: it turns a failing test from a puzzle into an instruction.
+```
+
+## The double loop
+
+Now that I have given my TED Talk about the changes in my process, it is time to talk about how I provide my insights and process to my agents. Ultimately, that is what is going to let me run a complete agentic factory.
+
+The loop starts upstream of the code: a human and a set of triggers — images, Jira tickets, CloudWatch logs, alarms, Sentry alerts, and Dependabot alerts — converge on Jira tickets carrying a current state and an expected state. Those tickets feed an agentic outer loop for spec and acceptance testing, which wraps an agentic inner TDD loop. The outer loop freezes the spec and acceptance tests. A human approval gate then unlocks the inner loop: approval starts implementation, while rejection sends the human back to the Jira ticket with new requirements. The inner loop runs red → green → refactor until the unit is green, then clears the CI and code-smell/quality gates before acceptance runs the frozen tests; failure at either gate returns work to the inner loop. Pass hands off to a QA agentic bot loop that runs end-to-end tests against the UI and other functionality across daily-use customer personas, quarantines and reruns flaky tests, and stores video recordings, Playwright scripts, logs, traces, test reports, environment and commit SHA, and retention/privacy policy. `agentic-qa-pass` sends the run to QA; QA and the developer can inspect the artifacts, and QA adds the `verified` tag to the Jira ticket. A QA failure returns directly to the outer loop — fail loops back to the spec to fix the code or renegotiate the spec, never the test.
+
+<Banner type="warning" title="The spec should be approved by a human">
+  If approval is given, implementation can start. Otherwise, the human provides new requirements in the Jira ticket.
+</Banner>
+
+Once the spec is ready, we can use an `implementor-agent` with TDD red-green tests:
+
+<LoopDiagram />
+
+And here is the split of ownership:
+
+<TableCSV source="Layer | Written by | Owns
+Acceptance / spec tests | Developer + QA/PO, human-owned | What correct behavior is, including the unhappy cases
+Unit tests | Developer, increasingly agent-assisted | Design, interfaces, minimal code
+Edge / property / mutation tests | Both | Proof that the oracle isn't empty" />
+
+So the flow becomes:
+
+1. Write the acceptance tests from the actual requirement, including the cases the happy path hides.
+2. Write the spec: the smallest description of behavior that satisfies those tests. (I want the words to exist in the repo, not just in someone's head.)
+3. Run the inner TDD loop until the unit code is green.
+4. Add edge, property, mutation, and integration tests *while* the loop is still red on something — never afterward to fill a gap.
+5. Confirm the acceptance tests pass **without having been edited**. A spec you changed to fit the code is a spec that failed.
+
+Two terms worth pinning down here — a <Tip head="Property-based testing" tip="Generate many inputs from a property and assert it holds for all of them, instead of hand-picking examples.">property test</Tip> proves an invariant across generated inputs, while a <Tip head="Mutation testing" tip="Deliberately inject small faults into production code and check that the tests fail. A surviving mutant means an assertion is missing.">mutation run</Tip> proves your assertions can actually fail.
+
+## The agentic loop
+
+Assuming our codebase has the context it needs — correctly documented tests and behaviors — the agent runs inside the inner TDD loop while the acceptance tests remain frozen and human-owned.
+
+## My personal workflow — when to apply what
+
+<TableCSV source="Situation | What I do
+New behavior / new interface / tricky logic | Full double loop: acceptance test → spec paragraph → unit TDD
+Bug fix | Failing reproduction test first. Always. No exceptions
+Legacy code, no tests | Characterization / golden tests first, then refactor; no TDD loop
+Spike / exploration | Skip tests, throw the code away, write the spec from what I learned
+Glue / config / infra | Contract or integration test at the boundary; unit TDD only if logic lives there
+Agent writing the unit code | Inner loop only; acceptance tests stay human-owned and frozen" />
+
+## The one-page loop I can actually follow under deadlines
+
+1. Write 1–3 acceptance tests from the requirement, including the unhappy path. They must fail.
+2. Write down the answers to the questions the test can't answer ("is `ｻﾄｳ` equal to `サトウ`?"). That's the spec.
+3. Inner loop per unit: smallest failing test → smallest code → refactor. Stop when unit tests are green.
+4. Harden the oracle *before* calling it done: one property or mutation run that proves the assertions aren't empty.
+5. Run the acceptance tests **unmodified**. If they fail, fix code or renegotiate the spec — never the test.
+6. Delete spike artifacts; refactor from green.
+
+<Quote from="The minimum viable version">
+  When I'm out of time, steps 1 and 5 are enough. A single frozen acceptance test is the deterrent; the rest is quality.
+</Quote>
+
+Now that we have a complete idea, I will be using this in the coming days to test how this plan works.

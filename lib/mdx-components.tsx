@@ -19,6 +19,7 @@ import { Columns } from '@/components/mdx/columns';
 import { HighlightSpan } from '@/components/mdx/highlight';
 import { Sparkline } from '@/components/charts/sparkline';
 import { SparklineSpike, SparklineStep, SparklineCreep } from '@/components/charts/sparkline-patterns';
+import { LoopDiagram } from '@/components/mdx/loop-diagram';
 
 export const mdxComponents = {
   TerminalCard,
@@ -45,4 +46,5 @@ export const mdxComponents = {
   SparklineSpike,
   SparklineStep,
   SparklineCreep,
+  LoopDiagram,
 };

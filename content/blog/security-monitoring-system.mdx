@@ -1,0 +1,858 @@
+---
+title: Security Monitoring System 
+date: 2026-11-29
+excerpt: Creating a Scalable System for identifying anomalies in User Session 
+tags: [Security, Architecture]
+hidden: true
+---
+
+<Callout type="info" title="Deriving security monitoring from first principles">
+  Start with what the system does. From that, derive controls, rules, required events, fields, and execution model. Keep the chain checkable in both directions.
+</Callout>
+
+## The rule this whole document enforces
+
+<HighlightSpan type="warn">Every rule traces to a control. Every control traces to a flow. Every rule names the events and fields it needs.</HighlightSpan>
+
+<Quote from="Traceability">
+  A rule that cannot complete that chain is deleted, or justified in writing. There is no third option.
+</Quote>
+
+Most teams start from rules. Someone thinks of brute-force detection, writes it, and six months later nobody can say what is not covered. The result is a pile of rules someone happened to think of, with no way to find gaps. Finding a gap requires a complete list of what should exist, and that list has to be built first.
+
+Start from flows. The flow inventory is the only part that cannot be derived. Everything after it is mechanical.
+
+```text
+FLOW -> ASSET -> ABUSE -> CONTROL -> RULE -> EVENT -> FIELDS -> EXECUTION
+```
+
+```text
+FLOW ----> ASSET ----> ABUSE ----> CONTROL ----> RULE ----> EVENT ----> FIELDS ----> EXECUTION
+ |                                                                                         |
+ | the only part you cannot derive                         determines which store, which latency budget, which dashboard |
+ +------------------------------- traceability runs both ways ------------------------------+
+```
+
+Traceability runs both ways. Given a rule, name the clause it satisfies. Given a clause, name the rules. If there are none, that is a gap you can see instead of discovering it during an audit.
+
+---
+
+# Part 1 — Identify the flows
+
+## Use this list. It is not a prompt for brainstorming; it is the answer.
+
+Every system holding data someone else cares about has these nine flows. If it seems a tenth flow exists, it is probably a sub-flow of one of these.
+
+<TableCSV compact source=" # | Flow | The question it answers
+1 | Authentication | Is this who they claim to be?
+2 | Session lifecycle | Are they still who they claimed, and for how long?
+3 | Authorisation | What may this identity do?
+4 | Identity lifecycle | Who exists, and who decides?
+5 | Data access | Who read the protected asset?
+6 | Data egress | How does the asset leave your boundary?
+7 | Data destruction | How does the asset stop existing?
+8 | Machine identity | What acts without a human behind it?
+9 | The audit trail itself | Who read the log, and did writing to it ever fail?" />
+
+Flow 9 is the one almost everyone omits. Include it. An attacker who reaches the audit trail is establishing what you know about them, and a logging outage turns every rule you own into a silent pass.
+
+## Per flow, write four things
+
+Before touching any standard. One day, with the right three people in the room.
+
+```text
+FLOW:          Data egress
+ACTORS:        internal user, machine client, external recipient
+ASSET:         the protected records themselves
+TRANSITIONS:   held -> shared -> downloaded -> outside the boundary
+ABUSE CASES:   - volume far above this identity's normal
+               - sharing outward to defeat download logging
+               - a machine client used as a bulk extraction tool
+               - recipient forwarding beyond the original grant
+```
+
+**The abuse cases are the hinge.** Get them from the people who operate the system, not from a standard. A standard tells you to log data access; only your team knows that in your product the real exfiltration path is an outbound share, because that leaves no download record on your side at all.
+
+**Exit criterion:** one page per flow. Nine pages. Actors, asset, transitions, abuse cases. Nothing about detection yet. If the abuse cases cannot be written for a flow, the system is not understood well enough to monitor it.
+
+---
+
+# Part 2 — Derive the controls
+
+## Tag every family with what a gap costs you
+
+```text
+binding     a gap is a compliance finding
+reference   good practice you measure against; a gap is a design input
+principle   written as principles; record whole, do not decompose
+```
+
+Without this, the first person to read the report escalates a gap against a standard you were never subject to.
+
+**Where enumerable lists actually come from:**
+
+<TableCSV compact source=" Source | What you get
+NIST SP 800-53, AU and AC families | The canonical set. AU-2 events, AU-3 record content, AU-6 review, AU-11 retention, AC-7 lockout, AC-12 session termination
+PCI DSS Req 10.2.1 | Seven named event classes. The most precisely enumerated logging list published anywhere
+NIST SP 800-63B | The only source with session numbers: absolute and idle re-authentication intervals per assurance level
+OWASP ASVS V7, V16 | Session management and logging. V16.1.1 requires a documented inventory of what you log
+ISO/IEC 27001 A.8 | Broader, less enumerated. Useful for the process controls the others skip
+Sector regimes | Usually adopt or alias the 800-53 control ids. Check which" />
+
+**Do not hunt for prescriptive rule lists from sector regulators.** Most publish principles. Financial regulators in particular are far less prescriptive than people assume. Guidance documents routinely state in their own text that they are not comprehensive frameworks, and their entire monitoring content can be a single sentence. A rule cannot be mapped to that. Record it whole, tagged `principle`, and move on.
+
+**Trap:** check the edition. Standards renumber. A mapping copied from an older revision cites chapters that have moved, and nobody notices because the citation still looks valid.
+
+## Map flow to control, not rule to control
+
+The step people skip. Skipping it is why mappings come out lopsided — nine rules on authentication, none on destruction.
+
+<TableCSV compact source=" Flow | Controls that govern it
+1 Authentication | AU-2 logon attempts · AC-7 lockout · IA-2 MFA · PCI 10.2.1.4 · ASVS V16.3.1
+2 Session lifecycle | AC-12 termination · 800-63B §7.1 binding · §7.2 absolute · §7.2 idle
+3 Authorisation | AU-2 permission changes · AU-2 privileged actions · PCI 10.2.1.5
+4 Identity lifecycle | AU-2 account create/delete · PCI 10.2.1.5, 10.2.1.7
+5 Data access | AU-2 access to resources · PCI 10.2.1.1
+6 Data egress | AU-2 resource use · PCI 10.2.1.1 · sector sharing rules
+7 Data destruction | AU-2 delete · PCI 10.2.1.7 · retention clauses
+8 Machine identity | AU-2 privileged actions · PCI 10.2.1.2, 10.2.1.5
+9 Audit trail | AU-2 log access · AU-2 log modification · AU-5 logging failure · PCI 10.2.1.3, 10.2.1.6" />
+
+**Now look at the shape of that table.** If one flow has eight controls and another has one, that is information. Either the standard genuinely cares less, or the mapping was lazy. Usually the second.
+
+**Exit criterion:** a control register where every entry carries ref, family, applicability, the requirement in one sentence, and **which flow it governs**.
+
+---
+
+# Part 3 — Derive the rules
+
+## Three questions per control, in order
+
+```text
+1. WHAT IS THE ABUSE?          from the flow's abuse cases, not the clause
+2. WHAT IS THE SIGNAL?         what observable thing differs
+3. WHAT IS THE DISCRIMINATOR?  what separates it from the benign case
+                               that looks identical
+```
+
+Question 3 produces good rules. Skipping it produces rules that fire constantly and get muted within a month.
+
+**Worked example.** Control: *log all invalid logical access attempts.* Flow: authentication.
+
+<TableCSV compact source=" Abuse | Signal | Discriminator | Rule
+Targeted brute force | many failures, one account | depth: attempts per account is high | CredentialAccess:Account/BruteForce.Threshold
+Credential stuffing | many failures, one source | volume from a single source | CredentialAccess:SourceIp/BruteForce.Threshold
+Password spray | many failures, many accounts | breadth with low depth — few attempts each, which is exactly what evades per-account lockout | CredentialAccess:SourceIp/PasswordSpray.Threshold
+Account enumeration | failures against identifiers matching no account | nothing to compromise; it's reconnaissance | Discovery:SourceIp/AccountEnumeration.Threshold" />
+
+Four rules from one clause, each existing because its **discriminator** differs. Without question 3, one "failed login" rule gets written and spray gets missed — a spray crosses no per-account threshold by design.
+
+## Name rules so the name does the work
+
+```text
+<Tactic>:<Resource>/<Family>.<Mechanism>
+
+  CredentialAccess : Account / BruteForce . Threshold
+```
+
+Set `Resource` to the same thing the finding's subject points at, so name and deep link can never disagree.
+
+**The mechanism suffix is the most valuable field you will add.** It tells an analyst what kind of wrong a false positive is, before anything is opened:
+
+<TableCSV compact source=" Mechanism | What a false positive means | Where it can run
+Threshold | Fixed count in a sliding window. Tunable; noisiest | stream + short lookback
+Baseline | Relative to this identity's own history. Quiet for new accounts | stream + profile read
+Policy | A state change. One event is the finding. No threshold | pure stream, no lookback
+Sequence | An ordered pattern. Needs events in order | stream + short lookback
+Geo | Inherits geolocation accuracy. Evidence, never proof | stream + profile read
+Inventory | Existence, not a rate | pure stream, no lookback
+Model | A learned score. See Part 10 | stream + feature read" />
+
+Note the third column. **Every rule's execution model has just been assigned.**
+
+## Rationale is a required field
+
+```text
+rationale:
+  Wide and shallow: a handful of attempts against each of many EXISTING
+  accounts. Neither burst rule sees it — not the per-account one, because
+  no account crosses its threshold, and not the per-source one unless the
+  spray is also fast. The discriminator is attempts-per-account, which is
+  why it needs its own rule rather than a lower threshold on an existing
+  one.
+```
+
+That is question 3, written down. It is also exactly what an auditor means by "justify that your event list is sufficient". And it is the paragraph that stops someone deleting the rule as a duplicate next year.
+
+## Carry the rules you have not built
+
+When a control requires detection you cannot perform, **put the rule in the catalogue anyway**, marked, with the reason.
+
+<Quote from="Coverage">
+  A required control with no rule is invisible, and invisible reads as satisfied.
+</Quote>
+
+Omitting it improves the coverage number and makes it a lie.
+
+**Exit criterion:** every detection control has a rule or a written gap. Every rule has an id, a rationale, and a mechanism.
+
+---
+
+# Part 4 — Identify the data required
+
+Now, and only now, look at the events.
+
+## Derive the contract downward from each rule
+
+```text
+RULE:            Exfiltration:Account/DownloadVolume.Baseline
+TRIGGER EVENTS:  file.downloaded, share.downloaded, api.file.downloaded
+REQUIRED FIELDS: actor_id, item_count, occurred_at, source_address
+CORRELATION KEY: actor_id, session_id
+LOOKBACK:        this identity's rolling rate (profile)
+EXECUTION:       stream + profile read
+```
+
+Do this for every rule. The output is a table of **event -> fields -> dependent rules**. That table is the producer specification.
+
+## The universal event contract
+
+Independent of any rule, every security-relevant event must carry:
+
+<TableCSV compact source=" Field | Non-negotiable because
+actor id | A name is not an identity. Two people share a name; ids don't
+subject id | What was acted upon. Distinct from the actor
+event name | Closed enum, versioned. Never a free string
+timestamp | UTC, with an ordering guarantee within the same millisecond
+source address | Plus how much you trust it
+outcome | Success or failure, and the failure reason
+correlation id | Session, request, or trace. Without it you cannot reconstruct a sequence" />
+
+**An event missing the actor id is not an audit record.** Fix the producer. Do not write a rule that works around it.
+
+## Four gap tests. All four will find something.
+
+### Test 1 — does a producer exist?
+
+Search for emitters. Not the enum declaration — the **call site**. Expect to find events declared and emitted by nobody. A rule keyed on one of those reports "all clear" forever.
+
+### Test 2 — is it readable where the rule runs?
+
+```text
+readable          we write it; our queries can reach it
+other_store       another service writes it somewhere we cannot read
+wrong_partition   we write it, but under a key our queries cannot address
+not_emitted       declared; no producer anywhere
+```
+
+This is unpleasant, but normal. It is common to find a third of rules have never evaluated a single event, usually because the events live in another service's datastore.
+
+Then assert the consequence: **a rule whose events are unreadable reports `unavailable`, never "no findings".**
+
+### Test 3 — does the producer write the fields?
+
+A producer that emits the event but drops the subject id fails the rule silently:
+
+```ts
+log(EVENT_USER_DELETED, {
+  req,
+  user_id: target.id,
+});
+
+if (data.req) data.user_id = data.req.session.user.id;
+```
+
+Deletions now record who performed them and lose who was deleted. "What happened *to* account 1234" cannot be answered, and nobody notices, because the event exists and looks complete.
+
+### Test 4 — can you trust the field?
+
+```ts
+function getClientIp(req) {
+  const fromHeader = req.headers['x-forwarded-for'];
+  if (fromHeader) return fromHeader;
+  return req.socket.remoteAddress;
+}
+```
+
+While only reporting, that is an accuracy problem. The moment it blocks anything it is a weapon:
+
+- Attacker sets the header to a victim organisation's egress address and fails logins -> **you lock them out remotely**
+- Attacker rotates a fake address -> every per-source threshold never fires
+- Attacker sets a *familiar* address -> location rules stay quiet, no step-up
+
+**A signal an attacker controls can be used both to evade your controls and to weaponise them against others.** Mark a trust level on every field. Per-account rules may enforce; per-source rules may not, until the input is resolved against a trusted upstream.
+
+**Exit criterion:** an event -> field -> rule table, a readability classification for every event, and a trust level for every field an enforcement rule reads.
+
+---
+
+# Part 5 — Getting the data out of a system you didn't design
+
+You rarely get to specify events up front. You inherit a system that emits *something*, and the gap tests just showed it is not enough.
+
+## Four extraction strategies, best first
+
+<TableCSV compact source=" | Strategy | Latency | Fidelity | Use when
+1 | Instrument the producer | real-time | complete | you own the code and can deploy
+2 | Change data capture off the database | seconds | complete for state, blind to reads | the truth lives in a table
+3 | Parse application logs | seconds–minutes | lossy, fragile | you cannot deploy to the producer
+4 | Infer from side effects | varies | poor | nothing else is available" />
+
+Always be climbing this ladder. Options 3 and 4 are bridges, and bridges you never plan to replace become permanent.
+
+**CDC has a blind spot worth stating plainly: it captures state changes, not reads.** Flow 5 — who read the protected asset — is invisible to CDC. If data access matters, that flow needs real instrumentation and no shortcut exists.
+
+## Normalise at the edge, never in the rules
+
+The single most valuable structural decision in a retrofit. Put a **normalisation layer** between every source and your rules:
+
+```text
+producer A (instrumented)  ->
+producer B (CDC)           ->
+producer C (log parse)     -> normalise() -> canonical event -> rules
+producer D (another team)  ->
+                                      |
+                                      one place that knows every source's quirks
+```
+
+```ts
+interface CanonicalEvent {
+  id: string;
+  name: string;
+  occurredAt: number;
+  actorId: string | null;
+  subjectId: string | null;
+  sourceAddress: string | null;
+  sourceTrust: 'verified' | 'claimed' | 'unknown';
+  outcome: 'success' | 'failure' | null;
+  correlationId: string | null;
+  raw: Record<string, unknown>;
+}
+```
+
+Rules consume `CanonicalEvent[]` and know nothing about where it came from. That means:
+
+- Swapping a log parser for real instrumentation touches one function, not forty rules
+- Every quirk is documented in one place rather than rediscovered per rule
+- You can unit-test the rules without any producer at all
+
+**Keep `raw`.** You will need a field you didn't think to normalise, and re-deriving it from the source is far more expensive than carrying it.
+
+## Backfill is a first-class problem
+
+A new pipeline starts empty. Until it catches up:
+
+<Quote from="Coverage">
+  A query over a window that predates the pipeline's start must report **unavailable**, not quiet.
+</Quote>
+
+Carry the pipeline's `start_date` and current `lag_seconds` on every response, and have the UI subtract the uncovered window rather than render a confident zero. This is the single most common way a retrofit lies to its first users.
+
+---
+
+# Part 6 — Aggregate for speed
+
+## The non-negotiable principle
+
+<HighlightSpan type="warn">Aggregate on write, not on read.</HighlightSpan>
+
+Every "count X per hour over N days" query that scans raw events costs time and money proportional to raw event volume, **on every page load**. A different database makes the constant smaller. It is still linear, and volume only grows.
+
+Aggregate on write and a 30-day chart stops being "scan two million rows" and becomes "fetch thirty items".
+
+There is a second reason people miss: **read-time aggregation makes real-time enforcement impossible.** You cannot scan forty pages during a login. Fixing the data layer is what unlocks Part 9.
+
+## Know what your store charges you for
+
+A worked example in key-value store terms. A detection run reads a window plus a historical baseline:
+
+<TableCSV compact source=" Read | Pages | Cost | Deadline
+Window | 40 | ~5,100 read units | 12s
+30-day baseline | 25 | ~3,200 read units | 8s" />
+
+In parallel that's **~8,300 read units at ~800/sec from a single request.** Two concurrently per process, several processes, and one user pressing "Evaluate" exceeds a modestly provisioned table.
+
+The subtlety: in most key-value stores **the filter runs after the read.** You are charged for every item scanned in the key range, not for what survives. If security events are a small fraction of a store holding everything, you pay for all of it and discard almost all of it.
+
+## Rollup design: the cardinality trap
+
+The naive rollup is `(entity, bucket) -> count`. That works until someone asks "distinct users per source address per hour", and the rollup table has a row per address — unbounded cardinality, driven by an attacker.
+
+**Rules for rollup keys:**
+
+```text
+bounded dimensions only as keys     (entity, event type, outcome, client class)
+unbounded dimensions as keys        (IP, user agent, URL, free text)
+unbounded dimensions via sketches
+top-N materialised per bucket       keep 25, discard the tail, LABEL it a floor
+```
+
+If top-N is kept, say so on the response. A top-25 presented as "the top addresses" is a lie the moment there were 26.
+
+## Use sketches for the three expensive aggregates
+
+<TableCSV compact source=" Question | Exact cost | Sketch | Size | Error
+How many distinct users touched this? | set of all ids | HyperLogLog | ~1.5 KB | ~2%
+What are the top 25 addresses? | counter per address | Count-Min Sketch | ~10 KB | bounded overestimate
+What is the p95 session age? | all values | t-digest | ~2 KB | ~1% at tails" />
+
+All three are **mergeable**, which is the property that matters: an hourly sketch merges into a daily one, a per-shard sketch merges into a global one, with no re-reading of raw data. That makes "distinct users across the estate for the last 90 days" a millisecond query instead of an impossible one.
+
+Use exact counts where cardinality is bounded, sketches where it isn't, and **state which on the response** so a number that's approximate is never presented as exact.
+
+## Make the aggregation idempotent
+
+Streams deliver **at least once**. A naive `counter += 1` double-counts on redelivery, and the security dashboard starts inventing bursts that never happened.
+
+```text
+idempotency key per event        (event id) -> dedupe window in the consumer
+counters keyed by event id set   expensive but exact
+sketches that are set-like       HLL absorbs duplicates for free
+blind increment                  silently wrong, impossible to detect later
+```
+
+HyperLogLog has a quiet advantage here: it is *idempotent by construction*. Adding the same id twice changes nothing. For distinct-count metrics you get exactly-once semantics without any dedupe machinery.
+
+## Handle late arrivals deliberately
+
+Events arrive out of order. Decide, and write it down:
+
+```text
+WATERMARK:    how late is "too late"           e.g. 15 minutes
+ON TIME:      update the bucket                normal path
+LATE:         update the bucket, mark it       bucket.amended = true
+VERY LATE:    write to a correction log        do not silently mutate history
+```
+
+A chart whose historical buckets change under the reader destroys trust faster than one that's slightly wrong. Mark amended buckets in the UI.
+
+## Bucket hierarchically, and roll up
+
+```text
+minute  ->  kept 48 h    high resolution, recent incidents
+hour    ->  kept 90 d    rolled up from minutes
+day     ->  kept 3 y     rolled up from hours
+```
+
+Each level is built by merging the level below, which is only possible because every aggregate chosen is mergeable. The retention clause in the standard is then a TTL setting rather than a project.
+
+---
+
+# Part 7 — Architecture
+
+## There are four read paths, not two
+
+"Real-time" and "event log" are each two things. Conflating them is why monitoring systems serve neither well.
+
+<TableCSV compact source=" Path | Latency | Question | Shape
+A. Inline decision | < 10 ms | Should I allow this login? | single-key read
+B. Live dashboard | seconds | What is happening now? | lookups on pre-aggregated data
+C. Recent event log | interactive | What did this entity do this week? | indexed range on a small hot store
+D. Historical analysis | seconds–minutes | Has this pattern happened before? | columnar SQL over years" />
+
+Each needs a different store. Serving A and D from one table is the mistake that produces both slow dashboards and impossible enforcement.
+
+## The shape
+
+```text
+sources -> normalise() -> Event store (append-only, SOURCE OF TRUTH)
+                                |
+                                change stream
+                                |
+          +-----------+---------+-----------+------------+-------------+
+          v           v         v           v            v             v
+       PROFILES   ROLLUPS   FINDINGS    HOT MIRROR   COLUMNAR      CACHE COUNTERS
+      + features + sketches + alerts   sec. events  ARCHIVE
+      per-id     mergeable  from       only, TTL    partitioned
+                 history    stream                    by date
+          |           |        |          |             |
+          |           +--------+          +-> SQL -> PATH D
+          |                                   historical
+          |
+          +-> PATH A: inline decision at the gate, < 10 ms
+                     profile read + cache counters -> allow / step-up / deny
+
+PATH B live dashboard uses rollups + findings.
+PATH C recent event log uses hot mirror.
+PATH D historical analysis uses columnar SQL.
+Model training uses columnar archive and feeds profiles.
+```
+
+## What each derived store is for
+
+**1. Profiles — the piece people miss.** Rules that look like they need months of history usually don't:
+
+<TableCSV compact source=" Rule needs | Profile field
+locations this identity has used | a set
+previous login's place and time | two fields
+last activity | one timestamp
+normal download rate | a rolling counter" />
+
+A few hundred bytes per identity, maintained incrementally on write. The long historical read disappears — **and so does the reason you couldn't check synchronously.** This store is what makes Path A possible. It is also the feature store; see Part 10.
+
+**2. Rollups and sketches — known questions.** Pre-computed, tiny, instant, years deep.
+
+**3. Findings — what the rules concluded.** Feeds the dashboard *and* the alert sink. The difference between a dashboard someone remembers to open and monitoring that tells you.
+
+**4. Hot mirror — Path C.** Security-relevant events only, with a TTL. The point isn't a better query, it's a **smaller table**. If your store filters after reading, mirroring a fraction of the events reduces cost by that fraction.
+
+**5. Columnar archive — unknown questions.** Partitioned by date, columnar. Scanning a month costs a trivial amount because only the columns and partitions you touch are read. Serves analysts, data scientists, retention requirements, and model training.
+
+## Four architectural assertions
+
+**Analytical queries never touch the production database.** Not a read replica either — that usually shares a storage path. Feed the archive out-of-band so production serves zero analytical queries, ever.
+
+**Export everything you need to correlate.** If sessions live in a relational store and events in a key-value store, and only events reach the archive, you cannot answer "which session did these actions belong to" without querying production — the exact thing you were avoiding.
+
+**The write path does not change.** Every derived store is downstream of a stream. If the stream breaks you lose freshness, not data, and you rebuild by replay.
+
+**Every derived store reports its own start date and lag.** See Part 5. A store that is behind must say so, or it will be read as quiet.
+
+---
+
+# Part 8 — Showcase it
+
+Four read paths, four views.
+
+```text
+LIVE       path B   findings, ranked, newest first; rule name and mechanism visible;
+                     counts and trends from rollups; coverage banner: which rules could NOT run
+
+ENTITY     path A+C one identity: profile, recent events, live sessions, every inline decision;
+                     "what we know, and what we would do right now"
+
+FORENSIC   path D   SQL over the columnar archive, through a BI tool; correlation across flows;
+                     unbounded history; no new UI to build
+
+CONTROL    generated, never manual; rules, flows, controls, coverage;
+                     covered / partial / gap / out of scope; generated from code; audit answer
+```
+
+## The one UI rule that matters
+
+<HighlightSpan type="warn">An empty result is not an answer until the screen has said you could have looked.</HighlightSpan>
+
+Every view carries its own coverage statement. The live view says which rules could not run. The entity view says which event kinds can never appear there. The forensic view says the archive's start date. The control view distinguishes four states, not two.
+
+Make availability tri-valued per rule:
+
+```text
+evaluated     every event it matches is readable.
+              an empty result genuinely means nothing matched.
+
+degraded      some readable, some not.
+              an empty result is NOT proof of a clean window.
+
+unavailable   none are. it cannot fire here at all.
+```
+
+And make every bounded read report *why* it stopped, because the remedy differs:
+
+```text
+max_items   hit the item cap           -> narrow the range
+max_pages   filter rejected most reads -> the prefix filter is wrong
+deadline    the store was slow         -> a retry may read further
+throttled   the store refused capacity -> the range is not the problem; a retry may not help
+```
+
+Most teams have the first three and let the fourth propagate as a 500. **Capacity refusal is the most likely failure in production**, and a stack trace is the least useful possible response. Catch it, keep what you read, label the result a floor.
+
+---
+
+# Part 9 — Securing the app in real time
+
+Detection that only reports is half a system. Eventually you want it to *act*: force a second factor, refuse a session.
+
+**Monitoring that is wrong produces a bad dashboard. Enforcement that is wrong locks a legitimate user out of a system they need right now.** Treat it accordingly.
+
+## Two execution contexts, one catalogue
+
+```text
+INLINE (synchronous, on the request being decided)
+budget:   < 10 ms, O(1), no range scan
+inputs:   profile + cache counters + this attempt
+output:   allow / step-up / deny
+scales:   linearly with logins — inherently fine
+
+ASYNC (stream consumer, seconds behind)
+budget:   whatever a batch allows
+inputs:   profiles + short lookback + full event
+output:   findings, rollups, alerts, archive
+scales:   with consumer concurrency, independent of the dashboard
+```
+
+The inline path is one key read plus a few counters. Read-time aggregation made this **impossible** — you cannot scan forty pages during a login.
+
+## The decision contract
+
+```ts
+interface RiskDecision {
+  verdict: 'allow' | 'step_up' | 'deny';
+  reasons: Array<{ rule: RuleId; score: number; evidence: object }>;
+  evaluatedIn: number;
+  degraded: boolean;
+}
+```
+
+`reasons` is not optional. A verdict with no explanation cannot be appealed, debugged, or defended, and you will be asked to do all three.
+
+`degraded` matters: if the profile store was unreachable you made a decision on partial information, and the record must say so.
+
+## Four assertions about enforcement
+
+**Validate trusted inputs before enforcing anything.** Part 4, Test 4. Per-account controls are safe. Per-source controls must not block until the input is resolved against a trusted upstream, or you have built a remote lockout primitive for anyone who can send a header.
+
+**Fail open, loudly.** If the profile store or counter cache is unreachable, failing closed turns a dependency blip into a total outage. Fail open, log it, alarm on the rate.
+
+**Shadow mode is not optional.** Your thresholds came from a standard, not from your traffic.
+
+```text
+1.  Compute the decision. Log it. Enforce nothing.
+2.  Run for weeks. Measure what WOULD have fired, per rule.
+3.  Tune against real behaviour.
+4.  Enable step-up only, on account-scoped rules only.
+5.  Enable deny last, narrowly, reversible by config.
+```
+
+**Prefer "lock and notify" to automatic deny.** For anything people need during an emergency, a human unlocking an account is a far better failure mode than an algorithm refusing one.
+
+---
+
+# Part 10 — Adding inference alongside rules
+
+Here is where most security-ML projects go wrong: they treat the model as a replacement for rules. It is not. **Rules are the floor; inference raises the ceiling.**
+
+## Why neither works alone
+
+<TableCSV compact source=" | Rules | Models
+Catches | only what you specified | shapes you didn't specify
+Explains itself | completely | partially, at best
+Maps to a control clause | yes | no
+Drifts | no | yes, silently
+New-attack recall | zero | sometimes good
+Can justify a block | yes | rarely" />
+
+The decisive row is the third. **You cannot put "the model said so" in a control coverage report.** An auditor asking what you monitor and why does not accept "reconstruction error exceeded a threshold". Every model you deploy must sit *behind* a named, mapped rule, or alongside it as a ranking signal — never in place of it.
+
+## The three roles inference should play
+
+<Grid cols={2}>
+  <GridItem title="Prioritise">
+    Rank findings the **rules already produced**. The rule still fired, so it is still auditable. Lowest risk, fastest payoff, start here.
+  </GridItem>
+  <GridItem title="Surface candidates">
+    Unsupervised models find clusters a human inspects. If real, a human writes a **named rule** for it. The model is a research instrument, not a detector.
+  </GridItem>
+  <GridItem title="Enrich">
+    Peer groups, entity resolution, device clustering, sessionisation. Feeds rules better inputs; invisible to the auditor.
+  </GridItem>
+  <GridItem title="Detect directly, only with care">
+    A model as a rule. Acceptable **only** wrapped in the same contract as every other rule: a name with mechanism `Model`, a mapped control, a written rationale, a measured false-positive rate, a version, and the same availability semantics. If the model cannot run, the rule reports `unavailable` like any other.
+  </GridItem>
+</Grid>
+
+## Your profile store is already a feature store
+
+The strongest argument for this architecture: you do not need a second pipeline.
+
+```text
+Profiles (Part 7, store 1)          Feature store
+per-identity rolling counters   ==   numeric features
+sets of known locations         ==   categorical features
+last-seen timestamps            ==   recency features
+updated incrementally on write  ==   online features, low latency
+```
+
+The columnar archive (store 5) is your **offline** training set, partitioned by date, already in the right shape. Train offline on the archive, serve online from the profiles, and both halves use the same definitions — which eliminates training/serving skew, the single most common cause of models that look great in a notebook and fail in production.
+
+## Techniques that work here, specifically
+
+Avoid starting with deep learning. These earn their keep first:
+
+**Peer-group baselines (unsupervised).** Per-identity baselines miss an account that was *always* abusive. Compare an identity against its cohort — same role, same team, same tenant — and "downloads 40x more than anyone else in the same role" becomes visible. Cheap: a rollup plus a robust z-score.
+
+**Sequence models over event names.** A simple Markov or n-gram model over canonical event sequences flags rare transitions. "Permission change -> bulk export -> session termination within four minutes" is a shape no threshold rule expresses, and an n-gram catches it with no GPU and no training labels.
+
+**Isolation Forest on windowed feature vectors.** One vector per identity per window from the rollups. Good at "this combination of ordinary-looking numbers is unusual together". Supports per-feature attribution, which is what makes the output actionable.
+
+**Clustering for triage.** Group similar findings so an analyst reviews five clusters rather than five hundred alerts. This is the highest-value, lowest-risk application of ML in the whole system and it never touches a detection decision.
+
+**Language models — but not for detection.** Legitimate uses: summarising a finding's evidence into an incident narrative; translating an analyst's question into a query over the archive; drafting the rationale for a proposed new rule. All human-in-the-loop. **None in the decision path.** A model that cannot explain its reasoning in terms an auditor accepts cannot be the reason someone was blocked.
+
+## The two statistics that kill naive attempts
+
+**Label scarcity.** You have almost no labelled incidents. Supervised learning is mostly off the table at the start, which is why the list above is unsupervised. Build the labelling loop *first*: every analyst verdict on a finding — true positive, false positive, benign-but-interesting — is a label. After a year you have a dataset. Without that loop you never will.
+
+**Base rate.** Attacks are rare. At 0.1% prevalence, a model with 99% accuracy and 99% recall still produces roughly **ten false positives for every true one**. Report precision at a fixed alert budget ("precision@50 per day"), never accuracy. A team drowned in model alerts mutes the model, and a muted model is worse than no model because it looks like coverage.
+
+## Where inference sits in the architecture
+
+```text
+Columnar archive -> Offline training (scheduled) -> Model registry (versioned)
+Model registry + Profiles / online features -> Scoring (in stream consumer) -> Findings
+Findings -> Analyst triage (cluster view) -> Label store -> Offline training
+Analyst triage verdict = label -> Label store
+Recurring pattern -> Write a NAMED RULE -> Rule catalogue -> Scoring
+Model registry drift metrics -> Model health monitored like a service
+```
+
+Two loops, and both matter:
+
+- **The label loop** — analyst verdicts become training data. Without it you are permanently stuck with unsupervised methods.
+- **The promotion loop** — when a model keeps surfacing the same pattern, a human writes a **named rule** for it. The rule is explainable, auditable, mappable to a control, and cheaper to run. The model's job was to find it, not to keep detecting it.
+
+That second loop is the whole point. **Inference expands your rule set over time; it does not replace it.** Every promotion converts something the model noticed into something you can defend in an audit.
+
+## Non-negotiables for inference
+
+```text
+every model output carries feature attributions
+every finding records model id AND version
+model performance is itself monitored (drift is a production incident)
+shadow mode, doubly — models need longer than rules
+precision reported at a fixed alert budget, never accuracy
+no unexplainable model in a deny decision, ever
+no model output without the rule wrapper that makes it auditable
+```
+
+Step-up from a model score is defensible: the cost of being wrong is one extra authentication prompt. Deny is not, unless a named rule with a stated rationale also fired.
+
+---
+
+# The workflow
+
+```text
+1  INVENTORY FLOWS       1 day workshop
+2  MAP CONTROLS          desk work
+3  DERIVE RULES          3 questions per control
+4  DATA GAP ANALYSIS     4 tests
+5  EXTRACT & NORMALISE   climb the ladder
+6  BUILD THE DATA LAYER  rollups · profiles · archive
+7  SHADOW & CALIBRATE    weeks, enforce nothing
+8  ENFORCE               step-up, then deny
+9  ADD INFERENCE         prioritise -> surface -> promote
+10 REVIEW                annual, or on any new flow
+
+new flow / new standard / incident -> back to 1
+promoted pattern -> back to 3
+```
+
+<TableCSV compact source=" Phase | Exit criterion
+1 Inventory flows | Nine flow pages with abuse cases from operators
+2 Map controls | Control register, each tagged with applicability and flow
+3 Derive rules | Every detection control has a rule or a written gap
+4 Data gap analysis | Readability map; missing producers raised as their own work
+5 Extract & normalise | One canonical event type; every source behind it
+6 Build the data layer | No dashboard query scans raw events
+7 Shadow & calibrate | Measured false-positive rate per rule
+8 Enforce | Step-up live; deny only where a named rule justifies it
+9 Add inference | Label loop running; first promoted rule shipped
+10 Review | Signed record; re-run on any new flow" />
+
+## Make the catalogue a data structure
+
+A wiki page listing the rules is wrong within a month, and **a mapping document that disagrees with the code is not stale — it is a claim that is not true.**
+
+```ts
+interface RuleSpec {
+  id: RuleId;
+  flow: FlowId;
+  controls: ControlRef[];
+  severity: Severity;
+  title: string;
+  rationale: string;
+  status: 'implemented' | 'planned';
+  plannedReason?: string;
+  dataSource: 'events' | 'sessions' | 'profiles' | 'model';
+  events: string[];
+  execution: 'inline' | 'stream' | 'batch';
+  model?: { id: string; version: string; minPrecision: number };
+}
+```
+
+Enforce the chain in tests:
+
+```text
+every rule id parses into the four-part format
+every rule names a flow and at least one control
+every detection control has a rule or a written gap
+every planned rule states why and declares no events
+no control cites a rule that no longer exists
+every event any rule reads has a readability classification
+every model-backed rule declares its minimum precision
+```
+
+The build fails when the chain breaks. That is the point.
+
+---
+
+# Checklists
+
+### The chain is intact if
+
+- [ ] Nine flows documented, each with abuse cases written by operators
+- [ ] Every control names the flow it governs and its applicability
+- [ ] Every rule names its flow, controls, events and mechanism
+- [ ] Every rationale answers "what does this catch that others don't"
+- [ ] Required controls you cannot detect are present and marked, not omitted
+- [ ] The build fails when any link breaks
+
+### The data is real if
+
+- [ ] Every event a rule reads has a verified producer call site
+- [ ] Every event is classified for readability where the rule runs
+- [ ] Every event carries actor id, subject id, timestamp, outcome, correlation id
+- [ ] Every field an enforcement rule reads has a trust level
+- [ ] No enforcement rule depends on a caller-controlled field
+- [ ] Every source sits behind one normalisation layer, and `raw` is kept
+
+### The data layer performs if
+
+- [ ] No dashboard query scans raw events
+- [ ] Unbounded dimensions are never rollup keys
+- [ ] Distinct counts, top-N and percentiles use mergeable sketches
+- [ ] Aggregation is idempotent under at-least-once delivery
+- [ ] Late arrivals are bucketed by a written watermark policy, and amended buckets are marked
+- [ ] Analytical queries never touch production
+- [ ] Every derived store reports its start date and lag
+
+### Real-time enforcement is safe if
+
+- [ ] Every signal it reads has been audited for attacker control
+- [ ] Decisions carry reasons, timing, and a degraded flag
+- [ ] It fails open and alarms
+- [ ] It ran in shadow mode long enough to measure per-rule false positives
+- [ ] Deny is narrow, justified by a named rule, and reversible by config
+
+### Inference is honest if
+
+- [ ] Every model sits behind a named rule with a mapped control
+- [ ] Every output carries feature attributions and a model version
+- [ ] Precision is reported at a fixed alert budget, never accuracy
+- [ ] The label loop exists before the first model ships
+- [ ] Drift is monitored like a production incident
+- [ ] No unexplainable model contributes to a deny
+
+---
+
+## Seven assertions to take away
+
+**Start from flows, not rules.** Starting from rules gives you the rules you thought of, and no way to find the gaps.
+
+**The discriminator is the rule.** Two detections sharing a signal and differing only in discriminator are two rules, not one with a looser threshold.
+
+**Mechanism determines execution.** How a rule decided also decides where it can run. Name it once, and the architecture assigns itself.
+
+**Derive data last, then verify it exists.** Four gap tests: does a producer exist, is it readable, does it write the fields, can you trust them. All four will find something.
+
+**Aggregate on write, not on read.** It fixes cost, makes history cheap, and is the only reason a synchronous decision at the gate is possible at all.
+
+**Rules are the floor; inference raises the ceiling.** A model that keeps finding the same pattern has done its job — now write the named rule and let the model go find the next one.
+
+**Separate "found nothing" from "couldn't look."** Every layer — rule availability, control state, truncation reason, pipeline lag, model health — exists for that one distinction.
+
+---
+
+<Quote from="Final">
+  Build it so that when it says "all clear", that sentence means something.
+</Quote>
